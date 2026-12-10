@@ -5,9 +5,20 @@
 {% block body %}
 {% if msg %}<p class="flash">{{ msg }}</p>{% endif %}
 <p class="hint"><a href="/preview">Listing preview</a>: multi-agent runs and your live eBay listings.</p>
+{% if takedowns %}
+<div class="flash error">
+  <strong>Sold, but still posted elsewhere. Take these down so nobody buys them twice:</strong>
+  <ul>
+    {% for item, left in takedowns %}
+    <li><a href="/items/{{ item.sku }}">{{ item.listing.title or item.sku }}</a>: sold on {{ labels[item.sale.channel] if item.sale else '?' }}, still on {% for c in left %}{{ labels[c] }}{% if not loop.last %}, {% endif %}{% endfor %}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+{% if can_sync %}<form method="post" action="/sync" class="inline"><button>Check eBay for sales</button></form>{% endif %}
 {% if not r2_ready %}<p class="flash warn">R2 is not configured; photos stay local and export will be blocked until they have public URLs.</p>{% endif %}
 
-{% set order = [Status.REVIEW, Status.ERROR, Status.QUEUED, Status.PROCESSING, Status.CAPTURING, Status.APPROVED, Status.LISTED, Status.EXPORTED] %}
+{% set order = [Status.REVIEW, Status.ERROR, Status.QUEUED, Status.PROCESSING, Status.CAPTURING, Status.APPROVED, Status.HOLD, Status.LISTED, Status.EXPORTED] %}
 {% for status in order %}
   {% set items = groups[status] %}
   {% if items %}
@@ -26,6 +37,7 @@
             <small>{{ item.sku }}{% if item.listing.price %} · ${{ '%.2f'|format(item.listing.price) }}{% endif %}{% if item.shelf_location %} · {{ item.shelf_location }}{% endif %}{% if item.exported_file %} · {{ item.exported_file }}{% endif %}</small>
           </div>
         </a>
+        {% if item.live_channels() %}<small class="chips">{% for c in item.live_channels() %}<span class="chip">{{ labels[c] }}{% if item.channels[c].status == 'held' %} (held){% endif %}</span>{% endfor %}</small>{% endif %}
         {% if item.ebay_listing_id %}<a class="ext" href="https://www.ebay.com/itm/{{ item.ebay_listing_id }}" target="_blank" rel="noopener">View on eBay ↗</a>{% endif %}
       </li>
       {% endfor %}
@@ -39,6 +51,23 @@
   </section>
   {% endif %}
 {% endfor %}
+
+{% if groups[Status.SOLD] %}
+<section>
+  <details>
+    <summary><h2 style="display:inline">Sold <span class="count">{{ groups[Status.SOLD]|length }}</span></h2></summary>
+    <ul class="cards">
+      {% for item in groups[Status.SOLD][:30] %}
+      <li><a href="/items/{{ item.sku }}">
+        {% if item.photos %}<img src="/photos/{{ item.sku }}/{{ item.photos[0].idx }}" alt="" loading="lazy">{% else %}<div class="noimg"></div>{% endif %}
+        <div><strong>{{ item.listing.title or item.sku }}</strong>
+          <small>{{ item.sku }}{% if item.sale %} · {{ labels[item.sale.channel] }}{% if item.sale.price %} · ${{ '%.2f'|format(item.sale.price) }}{% endif %} · {{ item.sale.sold_at[:10] }}{% endif %}</small></div>
+      </a></li>
+      {% endfor %}
+    </ul>
+  </details>
+</section>
+{% endif %}
 
 {% if exports %}
 <section>

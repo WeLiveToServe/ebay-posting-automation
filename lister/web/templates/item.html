@@ -7,6 +7,8 @@
 {% set ident = item.identification %}
 {% set price = item.price %}
 <h1>{{ item.sku }} <span class="badge {{ item.status.value }}">{{ item.status.value }}</span></h1>
+{% if msg %}<p class="flash">{{ msg }}</p>{% endif %}
+{% if item.takedowns() %}<p class="flash error"><strong>Sold on {{ labels[item.sale.channel] }}.</strong> Still up on {% for c in item.takedowns() %}{{ labels[c] }}{% if not loop.last %}, {% endif %}{% endfor %}: take it down there, then mark it below.</p>{% endif %}
 {% if item.ebay_listing_id %}<p class="flash">Live on eBay: <a href="https://www.ebay.com/itm/{{ item.ebay_listing_id }}" target="_blank" rel="noopener">item {{ item.ebay_listing_id }} ↗</a></p>{% endif %}
 
 {% if item.status in (Status.QUEUED, Status.PROCESSING) %}
@@ -123,6 +125,70 @@
   </div>
 </form>
 
+{% if kits or item.channels %}
+<section class="channels">
+  <h3>Where it's posted</h3>
+  {% if item.channels %}
+  <ul class="plain">
+    {% for name, c in item.channels.items() %}
+    <li><b>{{ labels[name] }}</b>: {{ c.status }}{% if c.price %} at ${{ '%.2f'|format(c.price) }}{% endif %}
+      {% if c.url %}· <a href="{{ c.url }}" target="_blank" rel="noopener">open ↗</a>{% endif %}
+      {% if c.status in ('live', 'held') and name != 'ebay' %}
+      <form method="post" action="/items/{{ item.sku }}/channels/{{ name }}/ended" class="inline"><button>Mark taken down</button></form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if item.sale %}<p class="hint">Sold on {{ labels[item.sale.channel] }}{% if item.sale.price %} for ${{ '%.2f'|format(item.sale.price) }}{% endif %} on {{ item.sale.sold_at[:10] }}.</p>{% endif %}
+
+  {% if item.status in (Status.LISTED, Status.HOLD) and can_publish %}
+  <div class="row">
+    {% if item.status == Status.LISTED %}
+    <form method="post" action="/items/{{ item.sku }}/hold" onsubmit="return confirm('Withdraw the eBay listing while a local buyer comes to pick it up?')"><button>Local buyer coming: hold</button></form>
+    {% else %}
+    <form method="post" action="/items/{{ item.sku }}/release" onsubmit="return confirm('Put the eBay listing back up?')"><button>Buyer fell through: back on eBay</button></form>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if item.status in (Status.LISTED, Status.HOLD) or (item.status != Status.SOLD and item.live_channels()) %}
+  <form method="post" action="/items/{{ item.sku }}/sold" class="row" onsubmit="return confirm('Record the sale{{ ' and end the eBay listing' if item.status == Status.LISTED else '' }}?')">
+    <label>Sold locally on
+      <select name="channel">{% for c in kits or ['facebook', 'craigslist'] %}<option value="{{ c }}">{{ labels[c] }}</option>{% endfor %}</select></label>
+    <label>For ($) <input name="price" inputmode="decimal"></label>
+    <button>Record local sale</button>
+  </form>
+  {% endif %}
+
+  {% for channel, kit in kits.items() %}
+  <details class="kit">
+    <summary>Post on {{ labels[channel] }} <small>(${{ kit.price }}, {{ kit.photos|length }} photos)</small></summary>
+    <p class="hint">Copy each part into {{ labels[channel] }}'s form, then add the photos.</p>
+    <label>Title <input readonly value="{{ kit.title }}" data-copy></label>
+    <div class="row">
+      <label>Price <input readonly value="{{ kit.price }}" data-copy></label>
+      <label>Condition <input readonly value="{{ kit.condition }}" data-copy></label>
+    </div>
+    <label>Category <input readonly value="{{ kit.category_hint }}"></label>
+    <label>Description <textarea readonly rows="8" data-copy>{{ kit.body }}</textarea></label>
+    <div class="row">
+      <button type="button" class="share" data-sku="{{ item.sku }}" data-channel="{{ channel }}"
+              data-photos="{{ item.photos|sort(attribute='idx')|map(attribute='idx')|list|tojson|forceescape }}"
+              data-max="{{ kit.photos|length }}">Save / share photos</button>
+      <a class="addmore" href="/items/{{ item.sku }}/kit/{{ channel }}.zip">Download kit (.zip)</a>
+    </div>
+    {% if item.status != Status.SOLD %}
+    <form method="post" action="/items/{{ item.sku }}/channels/{{ channel }}/posted" class="row">
+      <label>Link to your post (optional) <input name="url" type="url" placeholder="https://"></label>
+      <input type="hidden" name="price" value="{{ kit.price }}">
+      <button class="primary">I posted it</button>
+    </form>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
+
 <section class="rerun">
   <h3>Re-run</h3>
   <p class="hint">Re-running one step keeps your edits to the other fields; "everything" rebuilds the draft.</p>
@@ -135,5 +201,26 @@
 <script>
 const t = document.getElementById("title"), l = document.getElementById("tlen");
 const upd = () => l.textContent = `${t.value.length}/80`; t.addEventListener("input", upd); upd();
+
+// Tap a kit field to copy it.
+document.querySelectorAll("[data-copy]").forEach(el => el.addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(el.value); el.classList.add("copied");
+        setTimeout(() => el.classList.remove("copied"), 900); } catch (e) { el.select(); }
+}));
+
+// On a phone, hand the photos to the share sheet ("Save images" or straight into the Facebook app).
+// Elsewhere, fall back to the zip download.
+document.querySelectorAll("button.share").forEach(btn => btn.addEventListener("click", async () => {
+  const { sku, channel } = btn.dataset;
+  const idxs = JSON.parse(btn.dataset.photos).slice(0, Number(btn.dataset.max));
+  try {
+    const files = await Promise.all(idxs.map(async (idx, n) => {
+      const blob = await (await fetch(`/photos/${sku}/${idx}`)).blob();
+      return new File([blob], `${sku}-${String(n + 1).padStart(2, "0")}.jpg`, { type: "image/jpeg" });
+    }));
+    if (navigator.canShare && navigator.canShare({ files })) { await navigator.share({ files }); return; }
+  } catch (e) { if (e.name === "AbortError") return; }
+  location.href = `/items/${sku}/kit/${channel}.zip`;
+}));
 </script>
 {% endblock %}

@@ -95,3 +95,13 @@ class R2Publisher:
                 ExtraArgs={"ContentType": "image/jpeg", "CacheControl": "public, max-age=31536000, immutable"},
             )
             photo.url = f"{self.base_url}/{key}"
+
+    def delete(self, item: Item) -> int:
+        """Remove the item's uploaded photos from the bucket; returns how many were removed."""
+        prefix = self.base_url + "/"
+        keys = [p.url[len(prefix):] for p in item.photos if p.url and p.url.startswith(prefix)]
+        for key in keys:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+        for photo in item.photos:
+            photo.url = None
+        return len(keys)

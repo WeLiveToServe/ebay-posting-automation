@@ -179,6 +179,60 @@ def test_remote_access_requires_token(settings):
     assert client.get("/").status_code == 200  # cookie set
 
 
+def test_relayed_requests_need_a_token(settings):
+    """A tunnel on this computer (e.g. cloudflared) connects from 127.0.0.1; its headers give it away."""
+    client = TestClient(create_app(settings, start_worker=False))
+    assert client.get("/").status_code == 200
+    assert client.get("/", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 403
+    assert client.get("/", headers={"CF-Connecting-IP": "203.0.113.9"}).status_code == 403
+
+
+def test_local_selling_through_web(settings, monkeypatch):
+    """Post kit, mark it posted on Facebook, hold for a local buyer, then record the local sale."""
+    import zipfile
+
+    fake = FakeEbay()
+    monkeypatch.setattr(httpx, "post", fake.post)
+    monkeypatch.setattr(httpx, "request", fake.request)
+    settings = replace(
+        settings,
+        seller=replace(settings.seller, shipping_profile="USPS Media Mail", payment_profile="Immediate payment managed via eBay",
+                       return_profile="Returns allowed within 30 days", ebay_refresh_token="refresh"),
+        pricing=replace(settings.pricing, ebay_client_id="id", ebay_client_secret="secret"),
+    )
+    store = Store(settings.db_path)
+    item = store.create("BK")
+    derived = settings.data_dir / "d.jpg"
+    derived.write_bytes(jpeg())
+    item.photos = [Photo(idx=1, original="o.jpg", derived=str(derived), url="https://photos.example.com/1.jpg")]
+    item.listing = pipeline.build_listing(Item(sku=item.sku, identification=IDENT, price=PRICE, description=DESC))
+    item.listing.price = 20
+    item.status = Status.APPROVED
+    store.save(item)
+    pipeline.publish_approved(settings, store)
+
+    client = TestClient(create_app(settings, start_worker=False))
+    page = client.get(f"/items/{item.sku}")
+    assert "Post on Facebook Marketplace" in page.text and "Post on Craigslist" in page.text
+
+    kit = client.get(f"/items/{item.sku}/kit/facebook.zip")
+    names = zipfile.ZipFile(io.BytesIO(kit.content)).namelist()
+    assert names == ["listing.txt", "01.jpg"]
+
+    client.post(f"/items/{item.sku}/channels/facebook/posted", data={"url": "https://www.facebook.com/marketplace/item/1", "price": "18"})
+    assert store.get(item.sku).channels["facebook"].status == "live"
+
+    client.post(f"/items/{item.sku}/hold")
+    held = store.get(item.sku)
+    assert held.status == Status.HOLD and held.channels["ebay"].status == "held"
+    assert ("POST", "/sell/inventory/v1/offer/offer-1/withdraw") in {(m, p) for m, p, _ in fake.calls}
+
+    client.post(f"/items/{item.sku}/sold", data={"channel": "facebook", "price": "18"})
+    sold = store.get(item.sku)
+    assert sold.status == Status.SOLD and sold.sale.channel == "facebook" and sold.sale.price == 18
+    assert sold.takedowns() == []  # eBay was already withdrawn, Facebook is where it sold
+
+
 def test_schemas_are_valid_for_structured_outputs():
     """Every schema the API sees must be closed objects with all properties required."""
     from anthropic.lib._parse._transform import transform_schema  # SDK's own transformer
@@ -225,6 +279,8 @@ class FakeEbay:
             return httpx.Response(204, request=req)
         if path == "/sell/inventory/v1/offer/offer-1/publish":
             return httpx.Response(200, json={"listingId": "1234567890"}, request=req)
+        if path == "/sell/inventory/v1/offer/offer-1/withdraw":
+            return httpx.Response(200, json={"listingId": "1234567890"}, request=req)
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -251,6 +307,8 @@ def test_publish_via_api(settings, monkeypatch):
     assert problems == {} and listed == {item.sku: "1234567890"}
     saved = store.get(item.sku)
     assert saved.status == Status.LISTED and saved.ebay_listing_id == "1234567890"
+    assert saved.channels["ebay"].status == "live"
+    assert saved.channels["ebay"].url == "https://www.ebay.com/itm/1234567890"
 
     sent = {(m, p): body for m, p, body in fake.calls}
     inv = sent[("PUT", f"/sell/inventory/v1/inventory_item/{item.sku}")]

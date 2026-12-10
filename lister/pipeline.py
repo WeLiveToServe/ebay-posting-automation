@@ -7,7 +7,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import describe, export, identify, pricing, publish
+from . import channels, describe, export, identify, pricing, publish
 from .config import Settings
 from .models import Item, ListingFields, Status
 from .photos import R2Publisher
@@ -131,6 +131,7 @@ def publish_approved(settings: Settings, store: Store, skus: list[str] | None = 
             problems[item.sku] = [str(exc)]
             continue
         item.status = Status.LISTED
+        channels.record_ebay(item, item.ebay_listing_id)
         store.save(item)
         listed[item.sku] = item.ebay_listing_id
     return listed, problems

@@ -64,3 +64,18 @@ fieldset { border: 1px solid var(--line); border-radius: 10px; display: grid; ga
 pre { white-space: pre-wrap; font-size: .8rem; }
 .rerun form { display: inline-block; margin: 0 6px 6px 0; }
 .actions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; }
+.inline { display: inline-block; margin: 0 6px 6px 0; }
+.plain { list-style: none; padding: 0; }
+.plain li { margin: 4px 0; }
+.plain form { margin-left: 6px; }
+.plain button, .inline button { padding: 4px 10px; }
+.channels { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: 16px 0; }
+.kit { margin-top: 10px; }
+.kit > *:not(summary) { margin-bottom: 8px; }
+.kit summary { cursor: pointer; font-weight: 600; }
+[data-copy] { cursor: copy; }
+.copied { outline: 2px solid var(--accent); }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 8px 4px; }
+.chip { font-size: .75rem; padding: 1px 8px; border-radius: 99px; background: var(--ok); }
+.badge.hold { background: var(--warn); }
+.badge.sold { background: var(--ok); }

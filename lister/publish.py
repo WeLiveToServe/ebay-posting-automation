@@ -177,6 +177,15 @@ class EbaySell:
             "merchantLocationKey": location_key,
         }
 
+    def offer_id(self, sku: str) -> str:
+        """The offer ID for a SKU, or "" when no offer exists yet."""
+        resp = self.request("GET", "/sell/inventory/v1/offer", params={"sku": sku, "marketplace_id": self.marketplace})
+        if resp.status_code == 404:  # 404 just means no offer exists for this SKU yet
+            return ""
+        _raise_for(resp)
+        offers = resp.json().get("offers", [])
+        return offers[0]["offerId"] if offers else ""
+
     def publish(self, item: Item) -> str:
         """Create or update the item's listing; returns the eBay listing (item) ID."""
         location = self.ensure_location()
@@ -184,12 +193,8 @@ class EbaySell:
         _raise_for(self.request("PUT", f"/sell/inventory/v1/inventory_item/{sku}", json=self.inventory_item(item)))
 
         body = self.offer(item, location)
-        resp = self.request("GET", "/sell/inventory/v1/offer", params={"sku": item.sku, "marketplace_id": self.marketplace})
-        if resp.status_code != 404:  # 404 just means no offer exists for this SKU yet
-            _raise_for(resp)
-        offers = resp.json().get("offers", []) if resp.status_code == 200 else []
-        if offers:
-            offer_id = offers[0]["offerId"]
+        offer_id = self.offer_id(item.sku)
+        if offer_id:
             _raise_for(self.request("PUT", f"/sell/inventory/v1/offer/{offer_id}", json=body))
         else:
             resp = self.request("POST", "/sell/inventory/v1/offer", json=body)
@@ -199,6 +204,31 @@ class EbaySell:
         resp = self.request("POST", f"/sell/inventory/v1/offer/{offer_id}/publish")
         _raise_for(resp)
         return resp.json()["listingId"]
+
+    def withdraw(self, item: Item) -> None:
+        """End the live listing but keep the offer, so `publish` can put the same listing back up.
+        Used when a local buyer commits (hold) or the item sells somewhere else."""
+        offer_id = self.offer_id(item.sku)
+        if not offer_id:
+            raise EbayError(f"{item.sku} has no eBay offer to withdraw")
+        resp = self.request("POST", f"/sell/inventory/v1/offer/{offer_id}/withdraw")
+        if resp.status_code == 400 and "not published" in resp.text.lower():
+            return  # already ended; nothing to do
+        _raise_for(resp)
+
+    def orders(self, modified_since: str) -> list[dict]:
+        """Orders created or changed since an ISO-8601 UTC time (Fulfillment API, read only)."""
+        found: list[dict] = []
+        params = {"filter": f"lastmodifieddate:[{modified_since}..]", "limit": "100", "offset": "0"}
+        while True:
+            resp = self.request("GET", "/sell/fulfillment/v1/order", params=params)
+            _raise_for(resp)
+            body = resp.json()
+            batch = body.get("orders", [])
+            found += batch
+            if not batch or not body.get("next"):
+                return found
+            params["offset"] = str(int(params["offset"]) + len(batch))
 
 
 def listing_url(listing_id: str) -> str:

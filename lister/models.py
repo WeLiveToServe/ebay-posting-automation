@@ -27,6 +27,8 @@ class Status(StrEnum):
     APPROVED = "approved"     # will be included in the next export / publish
     EXPORTED = "exported"     # written to a CSV for Seller Hub upload
     LISTED = "listed"         # published to eBay through the API
+    HOLD = "hold"             # a local buyer committed; the eBay offer is withdrawn until pickup
+    SOLD = "sold"             # sold on any channel; every other copy must come down
     ERROR = "error"
 
 
@@ -172,6 +174,31 @@ class CrewRun(BaseModel):
     signed_off_at: str = ""
 
 
+# --- Channels (eBay plus the places the seller posts by hand) ----------------------
+
+ChannelName = Literal["ebay", "facebook", "craigslist"]
+CHANNELS: tuple[str, ...] = ("ebay", "facebook", "craigslist")
+
+
+class ChannelListing(BaseModel):
+    """Where one copy of the item is (or was) offered. eBay is written by the app; Facebook and
+    Craigslist records are written when the seller marks a hand-made post as live or taken down."""
+
+    channel: ChannelName
+    status: Literal["live", "held", "ended"] = "live"
+    url: str = ""
+    price: float | None = None
+    posted_at: str = Field(default_factory=utcnow)
+    ended_at: str = ""
+
+
+class Sale(BaseModel):
+    channel: ChannelName
+    price: float | None = None
+    sold_at: str = Field(default_factory=utcnow)
+    order_id: str = ""  # eBay order ID when the sale came from eBay
+
+
 class Item(BaseModel):
     sku: str
     status: Status = Status.CAPTURING
@@ -191,3 +218,15 @@ class Item(BaseModel):
     exported_file: str = ""
     ebay_listing_id: str = ""
     crew: CrewRun | None = None  # multi-agent run (agent mode)
+    channels: dict[str, ChannelListing] = Field(default_factory=dict)
+    sale: Sale | None = None
+
+    def live_channels(self) -> list[str]:
+        return [name for name, c in self.channels.items() if c.status in ("live", "held")]
+
+    def takedowns(self) -> list[str]:
+        """Channels still showing a copy of an item that has already sold somewhere else."""
+        if self.status != Status.SOLD:
+            return []
+        sold_on = self.sale.channel if self.sale else ""
+        return [name for name in self.live_channels() if name != sold_on]

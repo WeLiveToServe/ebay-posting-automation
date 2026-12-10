@@ -35,10 +35,11 @@ max_edge_px = 1600      # eBay recommends >= 1600px on the long edge for zoom
 jpeg_quality = 88
 
 [models]
-# Every step defaults to Claude Opus 5.5; override per step if you want.
+# Identify and price use Claude Opus 5.5. Describe only writes up facts already found,
+# so Claude Sonnet 5.5 does it for less; set it back to Opus if you prefer.
 identify = "claude-opus-5-5"
 price = "claude-opus-5-5"
-describe = "claude-opus-5-5"
+describe = "claude-sonnet-5-5"
 
 [pricing]
 # Comparable sources run in order. Available: "ebay_active", "web_research".
@@ -52,5 +53,22 @@ max_active_comps = 40
 llm = "api"
 
 [server]
+# Without LISTER_ACCESS_TOKEN in .env the UI only listens on 127.0.0.1.
 host = "0.0.0.0"
 port = 8765
+
+[channels]
+# Facebook Marketplace and Craigslist posts are made by hand from a "post kit"
+# (text + photos) that the app prepares. See README "Cross-posting".
+local_price_factor = 0.9      # local price = eBay price x this, rounded to whole dollars
+pickup_area = ""              # defaults to [seller] location
+max_photos = 10
+
+[sync]
+# While `serve` runs, check eBay for new orders this often (minutes, 0 = off).
+interval_minutes = 15
+
+[alerts]
+# Optional phone alert via ntfy when an item sells and copies are still up elsewhere.
+# Use a long, hard-to-guess topic; anyone who knows it can read the alerts.
+ntfy_topic = ""

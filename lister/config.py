@@ -60,7 +60,9 @@ class Photos:
 class Models:
     identify: str = "claude-opus-5-5"
     price: str = "claude-opus-5-5"
-    describe: str = "claude-opus-5-5"
+    # Writing the description from facts already found is plain writing work, so a cheaper,
+    # faster model does it as well; identify and price keep the strongest model.
+    describe: str = "claude-sonnet-5-5"
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,33 @@ class Pipeline:
     # "api": the background worker calls the Anthropic API for identify/price/describe.
     # "agent": queued items wait for a Claude Code / Codex session (see AGENTS.md).
     llm: str = "api"
+
+
+@dataclass(frozen=True)
+class Channels:
+    """Local cross-posting (Facebook Marketplace, Craigslist). Neither site lets an individual
+    seller post by software, so the app prepares the text and photos and the seller posts by hand."""
+
+    # Local price = eBay price x factor, rounded to whole dollars (no shipping or eBay fee locally).
+    local_price_factor: float = 0.9
+    pickup_area: str = ""  # shown in local posts; defaults to [seller] location
+    facebook_title_max: int = 100
+    craigslist_title_max: int = 70
+    max_photos: int = 10
+
+
+@dataclass(frozen=True)
+class Sync:
+    # Check eBay for new orders this often while `serve` runs (0 turns it off).
+    interval_minutes: int = 15
+
+
+@dataclass(frozen=True)
+class Alerts:
+    # Optional phone alert through ntfy (https://ntfy.sh) when something sells and copies are still up
+    # elsewhere. Pick a long, hard-to-guess topic name: anyone who knows it can read the alerts.
+    ntfy_topic: str = ""
+    ntfy_server: str = "https://ntfy.sh"
 
 
 @dataclass(frozen=True)
@@ -97,6 +126,9 @@ class Settings:
     pricing: Pricing = field(default_factory=Pricing)
     pipeline: Pipeline = field(default_factory=Pipeline)
     server: Server = field(default_factory=Server)
+    channels: Channels = field(default_factory=Channels)
+    sync: Sync = field(default_factory=Sync)
+    alerts: Alerts = field(default_factory=Alerts)
 
     @property
     def db_path(self) -> Path:
@@ -113,6 +145,10 @@ class Settings:
     @property
     def exports_dir(self) -> Path:
         return self.data_dir / "exports"
+
+    @property
+    def kits_dir(self) -> Path:
+        return self.data_dir / "kits"
 
 
 def _section(raw: dict, name: str, cls, **extra):
@@ -161,4 +197,7 @@ def load_settings(config_path: Path | None = None, data_dir: Path | None = None)
         ),
         pipeline=_section(raw, "pipeline", Pipeline),
         server=_section(raw, "server", Server, access_token=env("LISTER_ACCESS_TOKEN", "")),
+        channels=_section(raw, "channels", Channels),
+        sync=_section(raw, "sync", Sync),
+        alerts=_section(raw, "alerts", Alerts),
     )

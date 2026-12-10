@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import account, agent, assemble, crew, export, photos, pipeline, preview, publish
+from . import account, agent, assemble, channels, crew, export, photos, pipeline, preview, publish
 from .config import load_settings
 from .models import Status
 from .store import Store
@@ -24,12 +24,16 @@ def cmd_serve(args, settings, store) -> None:
 
     host = args.host or settings.server.host
     port = args.port or settings.server.port
-    if host not in ("127.0.0.1", "localhost") and not settings.server.access_token:
-        print("Note: LISTER_ACCESS_TOKEN is unset, so only this computer can use the UI.")
+    if host not in ("127.0.0.1", "localhost", "::1") and not settings.server.access_token:
+        # Without a token only this computer may use the UI, so don't listen on the network at all.
+        print("LISTER_ACCESS_TOKEN is unset, so the UI listens on 127.0.0.1 only. "
+              "Set a token in .env to use it from your phone.")
+        host = "127.0.0.1"
     try:
-        lan_ip = socket.gethostbyname(socket.gethostname())
-        suffix = f"/?token={settings.server.access_token}" if settings.server.access_token else ""
-        print(f"Phone (same Wi-Fi): http://{lan_ip}:{port}{suffix}")
+        if host != "127.0.0.1":
+            lan_ip = socket.gethostbyname(socket.gethostname())
+            suffix = f"/?token={settings.server.access_token}" if settings.server.access_token else ""
+            print(f"Phone (same Wi-Fi): http://{lan_ip}:{port}{suffix}")
     except OSError:
         pass
     uvicorn.run(create_app(settings), host=host, port=port)
@@ -152,6 +156,10 @@ def cmd_ebay(args, settings, store) -> None:
     elif args.action == "end":
         acct.end(args.item_id)
         print(f"{args.item_id}: ended")
+        item = next((i for i in store.list() if i.ebay_listing_id == args.item_id), None)
+        if item and item.channels.get("ebay"):
+            channels.mark_ended(item, "ebay")
+            store.save(item)
     elif args.action == "adopt":
         item = acct.adopt(store, args.item_id)
         print(f"{args.item_id}: now managed as {item.sku} ({len(item.photos)} photos imported)")
@@ -268,6 +276,109 @@ def cmd_run(args, settings, store) -> None:
         }))
 
 
+def cmd_kit(args, settings, store) -> None:
+    """Write the Facebook / Craigslist post kits (text + photos in order) for hand posting."""
+    item = _item(store, args.sku)
+    targets = channels.LOCAL_CHANNELS if args.channel == "all" else (args.channel,)
+    for channel in targets:
+        try:
+            folder = channels.write_kit(settings, item, channel)
+        except channels.ChannelError as exc:
+            raise SystemExit(str(exc))
+        print(f"{channels.LABELS[channel]}: {folder}")
+        if args.show:
+            print(channels.post_kit(settings, item, channel).as_text())
+    print(f"After posting, run: python -m lister posted {item.sku} <channel> --url <link to the post>")
+
+
+def cmd_posted(args, settings, store) -> None:
+    item = _item(store, args.sku)
+    try:
+        channels.mark_posted(item, args.channel, url=args.url or "", price=args.price)
+    except channels.ChannelError as exc:
+        raise SystemExit(str(exc))
+    store.save(item)
+    print(f"{item.sku}: live on {channels.LABELS[args.channel]}")
+
+
+def cmd_ended(args, settings, store) -> None:
+    item = _item(store, args.sku)
+    try:
+        channels.mark_ended(item, args.channel)
+    except channels.ChannelError as exc:
+        raise SystemExit(str(exc))
+    store.save(item)
+    print(f"{item.sku}: taken down from {channels.LABELS[args.channel]}")
+
+
+def _print_takedowns(store) -> None:
+    pending = channels.takedown_list(store.list(Status.SOLD))
+    if not pending:
+        print("Nothing to take down.")
+        return
+    print("Sold, but still up elsewhere (take these down, then run `ended SKU CHANNEL`):")
+    for item, left in pending:
+        where = ", ".join(channels.LABELS[c] for c in left)
+        sold_on = channels.LABELS[item.sale.channel] if item.sale else "?"
+        print(f"  {item.sku:18} sold on {sold_on:20} still on {where}   {item.listing.title[:50]}")
+
+
+def cmd_sync(args, settings, store) -> None:
+    """Read new eBay orders (read only) and mark those items sold."""
+    from . import sync
+
+    result = sync.sync_orders(settings, store)
+    for item in result.sold:
+        price = f"${item.sale.price:.2f}" if item.sale and item.sale.price else ""
+        print(f"Sold on eBay: {item.sku} {price} {item.listing.title[:60]}")
+    for message in result.conflicts:
+        print(f"CHECK: {message}")
+    if result.unknown_skus:
+        print(f"Orders for SKUs the app doesn't know: {', '.join(sorted(set(result.unknown_skus)))}")
+    _print_takedowns(store)
+
+
+def cmd_takedown(args, settings, store) -> None:
+    _print_takedowns(store)
+
+
+def cmd_hold(args, settings, store) -> None:
+    """Withdraw the eBay listing while a local buyer comes to pick up (changes eBay)."""
+    from . import sync
+
+    try:
+        item = sync.hold(settings, store, args.sku)
+    except channels.ChannelError as exc:
+        raise SystemExit(str(exc))
+    print(f"{item.sku}: eBay listing withdrawn and on hold. Run `release {item.sku}` to put it back, "
+          f"or `sold {item.sku} <channel>` once it's picked up.")
+
+
+def cmd_release(args, settings, store) -> None:
+    """Put a held item's eBay listing back up (changes eBay)."""
+    from . import sync
+
+    try:
+        item = sync.release(settings, store, args.sku)
+    except channels.ChannelError as exc:
+        raise SystemExit(str(exc))
+    print(f"{item.sku}: back on eBay as {publish.listing_url(item.ebay_listing_id)}")
+
+
+def cmd_sold(args, settings, store) -> None:
+    """Record a Facebook / Craigslist sale; ends the eBay listing if it is still up (changes eBay)."""
+    from . import sync
+
+    try:
+        item, left = sync.sold_locally(settings, store, args.sku, args.channel, price=args.price)
+    except channels.ChannelError as exc:
+        raise SystemExit(str(exc))
+    print(f"{item.sku}: sold on {channels.LABELS[args.channel]}")
+    if left:
+        print(f"Still up on {', '.join(channels.LABELS[c] for c in left)}: take it down there, "
+              f"then run `ended {item.sku} <channel>`.")
+
+
 def cmd_list(args, settings, store) -> None:
     for item in store.list(*(Status(s) for s in args.status)):
         price = f"${item.listing.price:.2f}" if item.listing.price else ""
@@ -365,6 +476,44 @@ def main(argv: list[str] | None = None) -> None:
     act.add_parser("preview", help="Rebuild data/previews/listings.html")
     act.add_parser("snapshot", help="Refresh the read-only snapshot of live eBay listings, then the preview")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("kit", help="Write Facebook / Craigslist post kits (text + photos) for hand posting")
+    p.add_argument("sku")
+    p.add_argument("channel", nargs="?", default="all", choices=["all", *channels.LOCAL_CHANNELS])
+    p.add_argument("--show", action="store_true", help="Also print the text")
+    p.set_defaults(func=cmd_kit)
+
+    p = sub.add_parser("posted", help="Record that you posted an item on Facebook or Craigslist")
+    p.add_argument("sku")
+    p.add_argument("channel", choices=channels.LOCAL_CHANNELS)
+    p.add_argument("--url", help="Link to the post")
+    p.add_argument("--price", type=float)
+    p.set_defaults(func=cmd_posted)
+
+    p = sub.add_parser("ended", help="Record that a post was taken down")
+    p.add_argument("sku")
+    p.add_argument("channel", choices=list(channels.LABELS))
+    p.set_defaults(func=cmd_ended)
+
+    p = sub.add_parser("sync", help="Check eBay for new orders (read only) and mark those items sold")
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("takedown", help="Sold items that are still posted somewhere")
+    p.set_defaults(func=cmd_takedown)
+
+    p = sub.add_parser("hold", help="Local buyer coming: withdraw the eBay listing until pickup")
+    p.add_argument("sku")
+    p.set_defaults(func=cmd_hold)
+
+    p = sub.add_parser("release", help="Local buyer fell through: put the eBay listing back up")
+    p.add_argument("sku")
+    p.set_defaults(func=cmd_release)
+
+    p = sub.add_parser("sold", help="Sold on Facebook or Craigslist: record it and end the eBay listing")
+    p.add_argument("sku")
+    p.add_argument("channel", choices=channels.LOCAL_CHANNELS)
+    p.add_argument("--price", type=float)
+    p.set_defaults(func=cmd_sold)
 
     p = sub.add_parser("list", help="List items")
     p.add_argument("status", nargs="*", choices=[s.value for s in Status])

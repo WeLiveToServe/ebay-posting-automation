@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from . import photos
+from . import channels, photos
 from .categories import CATEGORIES
 from .config import Settings
 from .models import Item, Status
@@ -164,4 +164,5 @@ class EbayAccount:
         })
         item.ebay_listing_id = item_id
         item.status = Status.LISTED
+        channels.record_ebay(item, item_id)
         return store.save(item)
