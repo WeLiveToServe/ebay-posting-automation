@@ -114,6 +114,8 @@ Live listings, including ones made in Seller Hub, are managed with `python -m li
 
 1. On your phone, open the printed `http://<pc-ip>:8765/?token=...` address. Your phone must be on the same Wi-Fi.
    To use it away from home, run a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) to the same port.
+   This needs `LISTER_ACCESS_TOKEN` in `.env`: without a token the UI only listens on 127.0.0.1 and
+   refuses requests that arrive through a tunnel or proxy.
 2. Tap **+ New item**, then take photos: cover, spine, back, title page, copyright page, and any flaws.
    Add notes for anything the photos can't show. Tap **Done · next item**.
 3. The background worker uploads the photos to R2. It then identifies the item, finds comparable listings, suggests a price, and writes the description.
@@ -138,6 +140,30 @@ To set it up once:
 Seller Hub can only make limited edits to listings created through the API, so revise them by
 re-publishing from the app.
 
+## Cross-posting to Facebook Marketplace and Craigslist
+
+Neither site lets an individual seller post with software. Craigslist's terms allow posting only
+through its own site and apps, and Meta's terms bar automated access to Facebook. So the app does
+everything except the posting itself, and keeps track of where each item is up so nothing sells
+twice.
+
+1. **Post.** Once an item is approved or listed, its page has a **Post on Facebook Marketplace**
+   and a **Post on Craigslist** panel. Each holds a shorter title, the local price (eBay price
+   × `[channels] local_price_factor`, rounded to whole dollars), the matching condition, and the
+   description as plain text without the shipping lines. Tap a field to copy it. **Save / share
+   photos** hands the photos to your phone's share sheet in order; on a computer it downloads a
+   zip instead. Then tap **I posted it**, with the post's link if you like.
+2. **Sold on eBay.** While `serve` runs, the app checks eBay for new orders every
+   `[sync] interval_minutes` (read only). A sold item moves to **Sold**, and the home page lists
+   every Facebook or Craigslist post that still needs taking down. Set `[alerts] ntfy_topic` to
+   get the same note on your phone through [ntfy](https://ntfy.sh).
+3. **Local buyer.** **Local buyer coming: hold** withdraws the eBay listing until pickup.
+   **Buyer fell through** puts the same listing back up. **Record local sale** marks it sold and
+   ends the eBay listing if it is still up. Each of these changes your live eBay listing.
+
+Items keep a short `Ref BK-…` line at the end of local posts, so you can find the item from a
+buyer's message.
+
 Command-line equivalents:
 
 | Command | What it does |
@@ -148,12 +174,21 @@ Command-line equivalents:
 | `python -m lister export` | Writes the approved items to a CSV. |
 | `python -m lister publish [SKU ...]` | Publishes approved items live on eBay through the API. |
 | `python -m lister ebay-login` | Authorizes API publishing for your seller account, one time. |
+| `python -m lister kit SKU [facebook\|craigslist] [--show]` | Writes the post kit (`listing.txt` and photos in order) to `data/kits/SKU/`. |
+| `python -m lister posted SKU facebook --url <link>` | Records that you posted the item there. |
+| `python -m lister sync` | Checks eBay for new orders (read only) and lists posts to take down. |
+| `python -m lister takedown` | Lists sold items that are still posted somewhere. |
+| `python -m lister ended SKU craigslist` | Records that a post was taken down. |
+| `python -m lister hold SKU` / `release SKU` | Withdraws the eBay listing for a local buyer / puts it back. |
+| `python -m lister sold SKU facebook [--price 18]` | Records a local sale and ends the eBay listing. |
 
 Runtime data is kept in `data/` and is gitignored:
 - `originals/`: your photos, never modified.
 - `derived/`: resized JPEGs with GPS and other metadata removed.
 - `lister.db`: the item records.
 - `exports/`: the dated CSV files.
+- `kits/`: Facebook and Craigslist post kits.
+- `sync_state.json`: when eBay orders were last checked.
 
 ## How pricing works
 
@@ -179,6 +214,8 @@ dedicated sold-comps provider, write a source in `lister/pricing.py` that return
 | `lister/describe.py` | step 3: description writer and HTML renderer |
 | `lister/export.py` | Seller Hub CSV columns and validation |
 | `lister/pipeline.py` | step runner, background worker, export |
+| `lister/channels.py` | Facebook / Craigslist post kits and where each copy is posted |
+| `lister/sync.py` | eBay order sync, hold, release and local sales |
 | `lister/photos.py` | photo normalization and R2 publishing |
 | `lister/web/` | FastAPI and Jinja UI (capture, review, export) |
 | `lister/crew.py` | multi-agent runs: role schemas, age and grade rules, briefs, corrections |
@@ -194,4 +231,5 @@ dedicated sold-comps provider, write a source in `lister/pricing.py` that return
 .venv\Scripts\python -m pytest
 ```
 
-The tests stub out the Claude and eBay calls, so they cost nothing to run.
+The tests stub out the Claude and eBay calls, so they cost nothing to run. GitHub Actions runs
+them on every push (`.github/workflows/tests.yml`).

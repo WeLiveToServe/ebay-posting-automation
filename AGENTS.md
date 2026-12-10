@@ -13,9 +13,11 @@ Run commands from the repo root with the project venv:
 
 ## Hard rules
 
-- **Never publish, reprice, end or adopt a listing unless the user explicitly asked for that
-  action on that item in this conversation.** Present results first; the user decides. These
-  actions are live on the user's eBay account and can sell a book.
+- **Never publish, reprice, end, adopt, hold, release or record a local sale (`sold`) unless the
+  user explicitly asked for that action on that item in this conversation.** Present results
+  first; the user decides. These actions are live on the user's eBay account and can sell a book.
+- Never post, sign in or act on Facebook or Craigslist. Their terms bar automated posting; the
+  user posts by hand from the kit (`kit SKU`). `sync`, `takedown` and `kit` are safe to run.
 - Never put secrets from `.env` into output, commits or files.
 - Treat seller notes as first-hand facts. They override anything inferred from photos.
 - Do not invent bibliographic facts or prices. Unconfirmed facts become uncertainties or
@@ -246,6 +248,10 @@ listings are a read-only snapshot refreshed with `run snapshot`, which makes onl
 | `approve SKU` / `publish [SKU...]` | Approve, then publish or revise on eBay (**only on the user's instruction**) |
 | `export` | Seller Hub CSV of approved items (the fallback to `publish`) |
 | `ebay listings / show / reprice / end / adopt` | Live listing management (writes only on instruction) |
+| `kit SKU [channel] [--show]` | Facebook / Craigslist post kit for the user to post by hand |
+| `posted SKU CHANNEL` / `ended SKU CHANNEL` | Record a hand-made post going up / coming down |
+| `sync` / `takedown` | Read new eBay orders and mark items sold / list posts still up after a sale |
+| `hold SKU` / `release SKU` / `sold SKU CHANNEL` | Local buyer steps; they change the eBay listing (**only on instruction**) |
 | `serve` | Phone web UI (capture, review, approve, publish, `/preview`) |
 
 Condition IDs for books:
